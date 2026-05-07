@@ -1,0 +1,17 @@
+STEM AGENT — FINAL COMPARISON
+
+Task class: Deep Research
+Baseline: 9/10
+Stem agent: 9/10
+Improvement: +0
+
+Task class: Code Review
+Baseline: 9/10
+Stem agent: 9/10
+Improvement: +0
+
+Task class: Security Audit
+Baseline: 10/10
+Stem agent: 9/10
+Improvement: -1
+
