@@ -1,8 +1,8 @@
 """Run the stem agent over the code tasks and print scores.
 
-  python -m domains.code.run                                       # blank baseline, default model
-  python -m domains.code.run --compare                             # blank vs evolved
-  python -m domains.code.run --compare --model haiku,sonnet,opus   # compare across models
+  python -m domains.code.run                                          # blank baseline, default model
+  python -m domains.code.run --compare                                # blank vs evolved
+  python -m domains.code.run --compare --model haiku,sonnet,groq-8b   # compare across models
   python -m domains.code.run --compare --task task_06_slugify --show
 """
 
@@ -15,20 +15,12 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from stem.llm import AnthropicClient, DEFAULT_MODEL
+from stem.llm import DEFAULT_MODEL, make_client
 from stem.loop import StemAgent
 from stem.types import AgentConfig
 from domains.code.domain import CodeDomain
 
 RUNS_DIR = Path(__file__).resolve().parents[2] / "runs"
-
-# Short names for the models we compare. A weaker model gives a genuinely low
-# blank baseline, so the evolution gap is real rather than manufactured.
-MODEL_ALIASES = {
-    "haiku": "claude-haiku-4-5-20251001",
-    "sonnet": "claude-sonnet-4-6",
-    "opus": "claude-opus-4-8",
-}
 
 # The "strategy" half of evolution: tell the agent to iterate against the tests.
 # On Monday the agent writes this itself; today we hand it over to prove the loop.
@@ -48,12 +40,6 @@ def _evolved_config() -> AgentConfig:
         max_steps=8,
         notes="manually configured - previews the evolve step",
     )
-
-
-def _resolve_models(arg: str | None) -> list[str]:
-    if not arg:
-        return [DEFAULT_MODEL]
-    return [MODEL_ALIASES.get(m.strip(), m.strip()) for m in arg.split(",")]
 
 
 def _print_transcript(task_id: str, transcript: list[dict]) -> None:
@@ -90,7 +76,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--evolved", action="store_true", help="run the manual evolved config instead of blank")
     parser.add_argument("--compare", action="store_true", help="run blank and evolved side by side")
     parser.add_argument("--task", help="run only these task ids (comma-separated)")
-    parser.add_argument("--model", help="model id(s), comma-separated; aliases: haiku, sonnet, opus")
+    parser.add_argument("--model", help="model(s), comma-separated; aliases: haiku, sonnet, opus, groq-8b, groq-70b")
     parser.add_argument("--show", action="store_true", help="print the agent's step-by-step transcript")
     args = parser.parse_args(argv)
 
@@ -100,28 +86,29 @@ def main(argv: list[str]) -> int:
         wanted = {x.strip() for x in args.task.split(",")}
         tasks = [t for t in tasks if t.id in wanted] or tasks
 
+    model_names = [m.strip() for m in args.model.split(",")] if args.model else [DEFAULT_MODEL]
     events = []
     summary = []  # (model, blank_avg, evolved_avg)
-    for model in _resolve_models(args.model):
-        print(f"\n########## model: {model} ##########")
+    for name in model_names:
+        print(f"\n########## model: {name} ##########")
         agent = StemAgent(
             domain,
-            AnthropicClient(model=model),
-            on_event=lambda e, m=model: events.append(replace(e, data={**e.data, "model": m})),
+            make_client(name),
+            on_event=lambda e, m=name: events.append(replace(e, data={**e.data, "model": m})),
         )
         blank = evolved = None
         if args.compare or not args.evolved:
             blank = _run(agent, tasks, AgentConfig.blank(), "blank baseline", show=args.show)
         if args.compare or args.evolved:
             evolved = _run(agent, tasks, _evolved_config(), "evolved agent (manual preview)", show=args.show)
-        summary.append((model, blank, evolved))
+        summary.append((name, blank, evolved))
 
     print("\n=== summary ===")
-    for model, blank, evolved in summary:
+    for name, blank, evolved in summary:
         b = f"{blank:.0%}" if blank is not None else "-"
         e = f"{evolved:.0%}" if evolved is not None else "-"
         delta = f"(+{evolved - blank:.0%})" if (blank is not None and evolved is not None) else ""
-        print(f"  {model:<30} blank {b:>5}   evolved {e:>5}   {delta}")
+        print(f"  {name:<18} blank {b:>5}   evolved {e:>5}   {delta}")
 
     RUNS_DIR.mkdir(exist_ok=True)
     log = RUNS_DIR / f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}.jsonl"

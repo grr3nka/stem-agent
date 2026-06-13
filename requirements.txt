@@ -1,4 +1,5 @@
 # v2 stack. Kept minimal on purpose.
 anthropic        # current, capable model for code + tool use (swappable via stem/llm.py)
-python-dotenv    # load ANTHROPIC_API_KEY from .env
+openai           # OpenAI-compatible client, also used for Groq / DeepSeek
+python-dotenv    # load API keys from .env
 pytest           # the ground-truth grader for the code domain
