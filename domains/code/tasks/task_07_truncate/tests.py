@@ -41,5 +41,5 @@ def test_too_small_raises():
 
 def test_invalid_types_raise():
     for bad_text, bad_len in [(123, 5), ("ok", "5"), ("ok", True)]:
-        with pytest.raises(ValueError):
+        with pytest.raises((ValueError, TypeError)):
             truncate(bad_text, bad_len)

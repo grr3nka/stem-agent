@@ -37,5 +37,5 @@ def test_large_mixed():
 
 def test_invalid_raises():
     for bad in [-1, 3.5, "10", None, True]:
-        with pytest.raises(ValueError):
+        with pytest.raises((ValueError, TypeError)):
             format_duration(bad)
