@@ -76,14 +76,15 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Run the stem agent over the code tasks.")
     parser.add_argument("--evolved", action="store_true", help="run the manual evolved config instead of blank")
     parser.add_argument("--compare", action="store_true", help="run blank and evolved side by side")
-    parser.add_argument("--task", help="run a single task by id (e.g. task_04_calc)")
+    parser.add_argument("--task", help="run only these task ids (comma-separated)")
     parser.add_argument("--show", action="store_true", help="print the agent's step-by-step transcript")
     args = parser.parse_args(argv)
 
     domain = CodeDomain()
     tasks = domain.tasks()
     if args.task:
-        tasks = [t for t in tasks if t.id == args.task] or tasks
+        wanted = {x.strip() for x in args.task.split(",")}
+        tasks = [t for t in tasks if t.id in wanted] or tasks
 
     events = []
     agent = StemAgent(domain, AnthropicClient(), on_event=events.append)
