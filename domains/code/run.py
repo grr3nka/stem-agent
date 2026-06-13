@@ -1,0 +1,91 @@
+"""Run the stem agent over the code tasks and print scores.
+
+  python -m domains.code.run                      # blank baseline, all tasks
+  python -m domains.code.run --evolved            # a manually-evolved agent (preview of Monday)
+  python -m domains.code.run --compare            # both, side by side, with the delta
+  python -m domains.code.run --task task_04_calc  # just one task
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+from stem.llm import AnthropicClient
+from stem.loop import StemAgent
+from stem.types import AgentConfig
+from domains.code.domain import CodeDomain
+
+RUNS_DIR = Path(__file__).resolve().parents[2] / "runs"
+
+# The "strategy" half of evolution: tell the agent to iterate against the tests.
+# On Monday the agent writes this itself; today we hand it over to prove the loop.
+EVOLVED_PROMPT = (
+    "You are solving a Python coding task graded by a hidden test suite. Work iteratively:\n"
+    "1. Call write_solution with your full module source.\n"
+    "2. Call run_tests to see how many tests pass and read the failures.\n"
+    "3. Fix the failures and write_solution again.\n"
+    "Keep going until every test passes. Define exactly the names the task asks for."
+)
+
+
+def _evolved_config() -> AgentConfig:
+    return AgentConfig(
+        system_prompt=EVOLVED_PROMPT,
+        tool_names=["write_solution", "run_tests"],
+        max_steps=8,
+        notes="manually configured - previews the evolve step",
+    )
+
+
+def _run(agent: StemAgent, tasks, config: AgentConfig, label: str) -> float:
+    print(f"\n=== {label} ===")
+    scores = []
+    for task in tasks:
+        _, result = agent.run(task, config)
+        scores.append(result.score)
+        print(f"  {task.id:<26} {result.passed}/{result.total} = {result.score:.0%}")
+    avg = sum(scores) / len(scores) if scores else 0.0
+    print(f"  {'AVERAGE':<26} {avg:.0%}")
+    return avg
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Run the stem agent over the code tasks.")
+    parser.add_argument("--evolved", action="store_true", help="run the manual evolved config instead of blank")
+    parser.add_argument("--compare", action="store_true", help="run blank and evolved side by side")
+    parser.add_argument("--task", help="run a single task by id (e.g. task_04_calc)")
+    args = parser.parse_args(argv)
+
+    domain = CodeDomain()
+    tasks = domain.tasks()
+    if args.task:
+        tasks = [t for t in tasks if t.id == args.task] or tasks
+
+    events = []
+    agent = StemAgent(domain, AnthropicClient(), on_event=events.append)
+
+    blank_avg = evolved_avg = None
+    if args.compare or not args.evolved:
+        blank_avg = _run(agent, tasks, AgentConfig.blank(), "blank baseline")
+    if args.compare or args.evolved:
+        evolved_avg = _run(agent, tasks, _evolved_config(), "evolved agent (manual preview)")
+
+    if blank_avg is not None and evolved_avg is not None:
+        print(f"\ndelta: {blank_avg:.0%} -> {evolved_avg:.0%}  (+{evolved_avg - blank_avg:.0%})")
+
+    RUNS_DIR.mkdir(exist_ok=True)
+    log = RUNS_DIR / f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}.jsonl"
+    with log.open("w") as f:
+        for event in events:
+            f.write(json.dumps(asdict(event)) + "\n")
+    print(f"\nevents -> {log.relative_to(RUNS_DIR.parent)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

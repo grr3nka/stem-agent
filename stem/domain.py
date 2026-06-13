@@ -3,27 +3,36 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Protocol, runtime_checkable
 
 from .types import Attempt, EvalResult, Task, Tool
 
 
-class Domain(ABC):
-    """A pluggable world. The core only ever calls these three methods.
+@runtime_checkable
+class Session(Protocol):
+    """A fresh working session for one task attempt: the tools bound to a
+    workspace, plus a way to turn the agent's final output into the solution
+    we actually grade.
+    """
 
-    Note there's deliberately no describe()/hint method: a blank agent has to
-    work out what domain it's in from the task and the toolbox, not be told.
+    tools: list[Tool]
+
+    def finalize(self, final_text: str) -> str: ...
+
+
+class Domain(ABC):
+    """A pluggable world. The core only ever calls these three methods, and
+    never gets told what domain it's in - a blank agent has to work that out.
     """
 
     name: str = "unnamed"
 
     @abstractmethod
     def tasks(self) -> list[Task]:
-        """The task set we measure the before/after on."""
         raise NotImplementedError
 
     @abstractmethod
-    def available_tools(self) -> list[Tool]:
-        # The full toolbox the agent *may* assemble from - it starts with none selected.
+    def start_session(self, task: Task) -> Session:
         raise NotImplementedError
 
     @abstractmethod
