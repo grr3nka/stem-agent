@@ -42,13 +42,31 @@ def _evolved_config() -> AgentConfig:
     )
 
 
-def _run(agent: StemAgent, tasks, config: AgentConfig, label: str) -> float:
+def _print_transcript(task_id: str, transcript: list[dict]) -> None:
+    print(f"    -- {task_id}: {len(transcript)} step(s) --")
+    for s in transcript:
+        text = " ".join(s["text"].split())
+        if text:
+            print(f"    [{s['step']}] says: {text[:160]}")
+        for a in s["actions"]:
+            if a["tool"] == "write_solution":
+                code = a["input"].get("code", "")
+                head = " ".join(code.split())[:80]
+                print(f"    [{s['step']}] write_solution ({len(code)} chars): {head}...")
+            else:
+                first = a["result"].strip().splitlines()[0] if a["result"].strip() else ""
+                print(f"    [{s['step']}] {a['tool']} -> {first[:120]}")
+
+
+def _run(agent: StemAgent, tasks, config: AgentConfig, label: str, show: bool = False) -> float:
     print(f"\n=== {label} ===")
     scores = []
     for task in tasks:
-        _, result = agent.run(task, config)
+        attempt, result = agent.run(task, config)
         scores.append(result.score)
         print(f"  {task.id:<26} {result.passed}/{result.total} = {result.score:.0%}")
+        if show:
+            _print_transcript(task.id, attempt.transcript)
     avg = sum(scores) / len(scores) if scores else 0.0
     print(f"  {'AVERAGE':<26} {avg:.0%}")
     return avg
@@ -59,6 +77,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--evolved", action="store_true", help="run the manual evolved config instead of blank")
     parser.add_argument("--compare", action="store_true", help="run blank and evolved side by side")
     parser.add_argument("--task", help="run a single task by id (e.g. task_04_calc)")
+    parser.add_argument("--show", action="store_true", help="print the agent's step-by-step transcript")
     args = parser.parse_args(argv)
 
     domain = CodeDomain()
@@ -71,9 +90,9 @@ def main(argv: list[str]) -> int:
 
     blank_avg = evolved_avg = None
     if args.compare or not args.evolved:
-        blank_avg = _run(agent, tasks, AgentConfig.blank(), "blank baseline")
+        blank_avg = _run(agent, tasks, AgentConfig.blank(), "blank baseline", show=args.show)
     if args.compare or args.evolved:
-        evolved_avg = _run(agent, tasks, _evolved_config(), "evolved agent (manual preview)")
+        evolved_avg = _run(agent, tasks, _evolved_config(), "evolved agent (manual preview)", show=args.show)
 
     if blank_avg is not None and evolved_avg is not None:
         print(f"\ndelta: {blank_avg:.0%} -> {evolved_avg:.0%}  (+{evolved_avg - blank_avg:.0%})")

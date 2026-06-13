@@ -13,7 +13,11 @@ from .types import AgentConfig, Attempt, EvalResult, EvolutionEvent, Task, Tool
 
 
 def run_episode(llm, system: str, user_prompt: str, tools: list[Tool], max_steps: int):
-    """Drive a tool-use conversation for up to max_steps model turns."""
+    """Drive a tool-use conversation for up to max_steps model turns.
+
+    Returns the model's final text and a transcript - per step, what it said and
+    every tool call with its input and result, so a run is fully inspectable.
+    """
     schemas = [{"name": t.name, "description": t.description, "input_schema": t.parameters} for t in tools]
     by_name = {t.name: t for t in tools}
     messages: list[dict] = [{"role": "user", "content": user_prompt}]
@@ -37,19 +41,23 @@ def run_episode(llm, system: str, user_prompt: str, tools: list[Tool], max_steps
         messages.append({"role": "assistant", "content": assistant_content})
         if text_parts:
             final_text = "\n".join(text_parts)
-        transcript.append({"step": step, "text": "\n".join(text_parts), "tool_calls": [t.name for t in tool_uses]})
+        record = {"step": step, "text": "\n".join(text_parts), "actions": []}
 
         if not tool_uses:
+            transcript.append(record)
             break  # the model has nothing left to do
 
         results = []
         for call in tool_uses:
             tool = by_name.get(call.name)
             try:
-                output = tool.func(**(call.input or {})) if tool else f"unknown tool: {call.name}"
+                output = str(tool.func(**(call.input or {}))) if tool else f"unknown tool: {call.name}"
             except Exception as exc:  # a tool blowing up shouldn't kill the run
                 output = f"tool raised an error: {exc}"
-            results.append({"type": "tool_result", "tool_use_id": call.id, "content": str(output)})
+            results.append({"type": "tool_result", "tool_use_id": call.id, "content": output})
+            record["actions"].append({"tool": call.name, "input": call.input, "result": output[:1500]})
+
+        transcript.append(record)
         messages.append({"role": "user", "content": results})
 
     return final_text, transcript
@@ -69,7 +77,7 @@ class StemAgent:
         final_text, transcript = run_episode(
             self.llm, config.system_prompt, task.prompt, selected, config.max_steps
         )
-        self._emit("execute", task, {"steps": len(transcript)})
+        self._emit("execute", task, {"steps": len(transcript), "transcript": transcript})
 
         attempt = Attempt(solution=session.finalize(final_text), transcript=transcript)
         result = self.domain.evaluate(task, attempt)
