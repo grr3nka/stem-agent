@@ -20,6 +20,13 @@ from stem.types import EvalResult
 TASKS_DIR = Path(__file__).resolve().parent / "tasks"
 
 _PASSED_RE = re.compile(r"(\d+) passed")
+_FAILED_RE = re.compile(r"(\d+) failed")
+_ERROR_RE = re.compile(r"(\d+) error")
+
+
+def _count(regex: re.Pattern, text: str) -> int:
+    m = regex.search(text)
+    return int(m.group(1)) if m else 0
 
 
 def _run_pytest(workdir: Path, timeout: float) -> subprocess.CompletedProcess:
@@ -41,8 +48,9 @@ def _total_tests(task_dir: Path) -> int:
         shutil.copy(task_dir / "tests.py", work / "tests.py")
         shutil.copy(task_dir / "_reference.py", work / "solution.py")
         out = _run_pytest(work, timeout=60).stdout
-    m = _PASSED_RE.search(out)
-    return int(m.group(1)) if m else 0
+    # Count every test the reference collects (passed + failed + errored), so the
+    # denominator is the true number of tests even if the reference itself has a bug.
+    return _count(_PASSED_RE, out) + _count(_FAILED_RE, out) + _count(_ERROR_RE, out)
 
 
 def run_tests(solution_code: str, task_dir: Path, timeout: float = 30.0) -> EvalResult:
@@ -59,8 +67,7 @@ def run_tests(solution_code: str, task_dir: Path, timeout: float = 30.0) -> Eval
 
     # A broken/empty candidate fails to import -> pytest errors during collection
     # and reports no "passed", so passed stays 0. That's an honest zero, not a crash.
-    m = _PASSED_RE.search(output)
-    passed = int(m.group(1)) if m else 0
+    passed = _count(_PASSED_RE, output)
     score = passed / total if total else 0.0
     return EvalResult(score, passed, total, detail=output)
 
