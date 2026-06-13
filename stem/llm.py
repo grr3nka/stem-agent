@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from types import SimpleNamespace
 
 from anthropic import Anthropic
@@ -38,7 +39,8 @@ class AnthropicClient:
         self._client = Anthropic()  # reads ANTHROPIC_API_KEY from the environment
 
     def respond(self, system, messages, tools=None, max_tokens=4096):
-        kwargs = {"model": self.model, "system": system or "", "messages": messages, "max_tokens": max_tokens}
+        kwargs = {"model": self.model, "system": system or "", "messages": messages,
+                  "max_tokens": max_tokens, "temperature": 0}  # temperature 0 => reproducible runs
         if tools:
             kwargs["tools"] = tools
         return self._client.messages.create(**kwargs)
@@ -59,13 +61,26 @@ class OpenAICompatClient:
         self._client = OpenAI(base_url=base_url, api_key=key)
 
     def respond(self, system, messages, tools=None, max_tokens=4096):
-        reply = self._client.chat.completions.create(
-            model=self.model,
-            messages=_to_openai_messages(system, messages),
-            tools=_to_openai_tools(tools),
-            max_tokens=max_tokens,
-        )
-        return _from_openai_reply(reply.choices[0].message)
+        from openai import BadRequestError
+
+        try:
+            reply = self._client.chat.completions.create(
+                model=self.model,
+                messages=_to_openai_messages(system, messages),
+                tools=_to_openai_tools(tools),
+                max_tokens=max_tokens,
+                temperature=0,  # reproducible runs
+            )
+            return _from_openai_reply(reply.choices[0].message)
+        except BadRequestError as exc:
+            # Small models (e.g. llama-3.1-8b) sometimes emit tool calls in the
+            # wrong XML-like format; Groq rejects the request but includes the
+            # raw generation in the error body so we can salvage it.
+            body = exc.body or {}
+            raw = body.get("failed_generation", "") if isinstance(body, dict) else ""
+            if raw:
+                return _parse_failed_generation(raw)
+            raise
 
 
 def make_client(name: str):
@@ -114,6 +129,30 @@ def _to_openai_messages(system, messages):
                 if b["type"] == "tool_result":
                     out.append({"role": "tool", "tool_call_id": b["tool_use_id"], "content": b["content"]})
     return out
+
+
+def _parse_failed_generation(raw: str):
+    """Recover tool calls from Groq's failed_generation string.
+
+    Small models emit  <function=name>{...}</function>  instead of proper JSON
+    tool calls. Parse that format so the loop can still execute the tool.
+    """
+    blocks = []
+    for match in re.finditer(r"<function=(\w+)>(.*?)</function>", raw, re.DOTALL):
+        name, args_text = match.group(1), match.group(2).strip()
+        try:
+            args = json.loads(args_text)
+        except json.JSONDecodeError:
+            args = {}
+        fake_id = f"call_{name}_0"
+        blocks.append(SimpleNamespace(type="tool_use", id=fake_id, name=name, input=args))
+
+    # anything outside the function tags is plain text
+    text = re.sub(r"<function=\w+>.*?</function>", "", raw, flags=re.DOTALL).strip()
+    if text:
+        blocks.insert(0, SimpleNamespace(type="text", text=text))
+
+    return SimpleNamespace(content=blocks, stop_reason="tool_use" if any(b.type == "tool_use" for b in blocks) else "end_turn")
 
 
 def _from_openai_reply(message):

@@ -57,16 +57,24 @@ def _print_transcript(task_id: str, transcript: list[dict]) -> None:
                 print(f"    [{s['step']}] {a['tool']} -> {first[:120]}")
 
 
-def _run(agent: StemAgent, tasks, config: AgentConfig, label: str, show: bool = False) -> float:
+def _run(agent: StemAgent, tasks, config: AgentConfig, label: str, show: bool = False, repeats: int = 1) -> float:
     print(f"\n=== {label} ===")
-    scores = []
+    means = []
     for task in tasks:
-        attempt, result = agent.run(task, config)
-        scores.append(result.score)
-        print(f"  {task.id:<26} {result.passed}/{result.total} = {result.score:.0%}")
-        if show:
-            _print_transcript(task.id, attempt.transcript)
-    avg = sum(scores) / len(scores) if scores else 0.0
+        runs, last = [], None
+        for _ in range(repeats):
+            last, result = agent.run(task, config)
+            runs.append(result.score)
+        mean = sum(runs) / len(runs)
+        means.append(mean)
+        if repeats > 1:
+            spread = " ".join(f"{x:.0%}" for x in runs)
+            print(f"  {task.id:<26} mean {mean:>4.0%}   [{spread}]")
+        else:
+            print(f"  {task.id:<26} {runs[0]:.0%}")
+            if show:
+                _print_transcript(task.id, last.transcript)
+    avg = sum(means) / len(means) if means else 0.0
     print(f"  {'AVERAGE':<26} {avg:.0%}")
     return avg
 
@@ -78,6 +86,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--task", help="run only these task ids (comma-separated)")
     parser.add_argument("--model", help="model(s), comma-separated; aliases: haiku, sonnet, opus, groq-8b, groq-70b")
     parser.add_argument("--show", action="store_true", help="print the agent's step-by-step transcript")
+    parser.add_argument("--repeats", type=int, default=1, help="run each task N times and average (tames sampling variance)")
     args = parser.parse_args(argv)
 
     domain = CodeDomain()
@@ -98,9 +107,9 @@ def main(argv: list[str]) -> int:
         )
         blank = evolved = None
         if args.compare or not args.evolved:
-            blank = _run(agent, tasks, AgentConfig.blank(), "blank baseline", show=args.show)
+            blank = _run(agent, tasks, AgentConfig.blank(), "blank baseline", show=args.show, repeats=args.repeats)
         if args.compare or args.evolved:
-            evolved = _run(agent, tasks, _evolved_config(), "evolved agent (manual preview)", show=args.show)
+            evolved = _run(agent, tasks, _evolved_config(), "evolved agent (manual preview)", show=args.show, repeats=args.repeats)
         summary.append((name, blank, evolved))
 
     print("\n=== summary ===")
