@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Env / secrets
+.env
+
+# OS
+.DS_Store
+
+# Agent run artifacts (event logs, sandbox temp dirs)
+runs/
+*.log
