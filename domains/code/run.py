@@ -98,19 +98,26 @@ def main(argv: list[str]) -> int:
     model_names = [m.strip() for m in args.model.split(",")] if args.model else [DEFAULT_MODEL]
     events = []
     summary = []  # (model, blank_avg, evolved_avg)
-    for name in model_names:
-        print(f"\n########## model: {name} ##########")
-        agent = StemAgent(
-            domain,
-            make_client(name),
-            on_event=lambda e, m=name: events.append(replace(e, data={**e.data, "model": m})),
-        )
-        blank = evolved = None
-        if args.compare or not args.evolved:
-            blank = _run(agent, tasks, AgentConfig.blank(), "blank baseline", show=args.show, repeats=args.repeats)
-        if args.compare or args.evolved:
-            evolved = _run(agent, tasks, _evolved_config(), "evolved agent (manual preview)", show=args.show, repeats=args.repeats)
-        summary.append((name, blank, evolved))
+    try:
+        for name in model_names:
+            print(f"\n########## model: {name} ##########")
+            blank = evolved = None
+            try:
+                agent = StemAgent(
+                    domain,
+                    make_client(name),
+                    on_event=lambda e, m=name: events.append(replace(e, data={**e.data, "model": m})),
+                )
+                if args.compare or not args.evolved:
+                    blank = _run(agent, tasks, AgentConfig.blank(), "blank baseline", show=args.show, repeats=args.repeats)
+                if args.compare or args.evolved:
+                    evolved = _run(agent, tasks, _evolved_config(), "evolved agent (manual preview)", show=args.show, repeats=args.repeats)
+            except Exception as exc:  # e.g. a rate limit - don't sink the other models
+                print(f"\n  !! {name} stopped: {type(exc).__name__}: {str(exc)[:160]}")
+                print("  keeping partial results and moving on.")
+            summary.append((name, blank, evolved))
+    except KeyboardInterrupt:
+        print("\n  ^C interrupted - showing results so far.")
 
     print("\n=== summary ===")
     for name, blank, evolved in summary:
