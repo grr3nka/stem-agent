@@ -7,6 +7,8 @@ gets handed - which is exactly what evolution changes.
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Callable
 
 from .types import AgentConfig, Attempt, EvalResult, EvolutionEvent, Task, Tool
@@ -63,6 +65,37 @@ def run_episode(llm, system: str, user_prompt: str, tools: list[Tool], max_steps
     return final_text, transcript
 
 
+EVOLVE_SYSTEM = (
+    "You are a blank agent that adapts itself to whatever task it is given. You just "
+    "attempted a task with no tools and a single try. Look at how you did and the tools "
+    "now available, then decide how to reconfigure yourself to do better."
+)
+
+
+def _parse_config(text: str, allowed_tools: set[str]) -> AgentConfig:
+    """Turn the agent's JSON self-description into a real config, keeping it safe:
+    only tools that actually exist, a sane step budget."""
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    data = {}
+    if match:
+        try:
+            data = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            data = {}
+    tool_names = [t for t in data.get("tool_names", []) if t in allowed_tools]
+    try:
+        max_steps = max(1, min(10, int(data.get("max_steps", 1))))
+    except (TypeError, ValueError):
+        max_steps = 1
+    strategy = data.get("strategy", "")
+    return AgentConfig(
+        system_prompt=strategy if isinstance(strategy, str) else "",
+        tool_names=tool_names,
+        max_steps=max_steps,
+        notes="self-evolved",
+    )
+
+
 class StemAgent:
     def __init__(self, domain, llm, on_event: Callable[[EvolutionEvent], None] | None = None):
         self.domain = domain
@@ -83,6 +116,35 @@ class StemAgent:
         result = self.domain.evaluate(task, attempt)
         self._emit("evaluate", task, {"passed": result.passed, "total": result.total, "score": result.score})
         return attempt, result
+
+    def evolve(self, task: Task, observation: EvalResult) -> AgentConfig:
+        """The agent looks at its blank attempt + the toolbox and writes its own config."""
+        catalog = self.domain.start_session(task).tools
+        allowed = {t.name for t in catalog}
+        tool_lines = "\n".join(f"- {t.name}: {t.description}" for t in catalog)
+        prompt = (
+            f"TASK:\n{task.prompt}\n\n"
+            f"YOUR BLANK ATTEMPT scored {observation.passed}/{observation.total}. What failed:\n"
+            f"{observation.detail[:1500]}\n\n"
+            f"TOOLS YOU CAN NOW USE (pick any subset):\n{tool_lines}\n\n"
+            "Reply with ONLY a JSON object:\n"
+            '{"tool_names": [...], "max_steps": <int 1-10>, "strategy": "<a system prompt for yourself>"}'
+        )
+        reply = self.llm.respond(system=EVOLVE_SYSTEM, messages=[{"role": "user", "content": prompt}])
+        text = "".join(b.text for b in reply.content if b.type == "text")
+        config = _parse_config(text, allowed)
+        self._emit("evolve", task, {"tools": config.tool_names, "max_steps": config.max_steps,
+                                    "strategy": config.system_prompt[:200]})
+        return config
+
+    def autonomous_run(self, task: Task) -> tuple[EvalResult, AgentConfig, EvalResult]:
+        """observe (blank attempt) -> evolve (self-configure) -> execute. The whole point."""
+        _, blank_result = self.run(task, AgentConfig.blank())
+        self._emit("observe", task, {"passed": blank_result.passed, "total": blank_result.total,
+                                     "score": blank_result.score})
+        config = self.evolve(task, blank_result)
+        _, evolved_result = self.run(task, config)
+        return blank_result, config, evolved_result
 
     def _emit(self, phase: str, task: Task, data: dict):
         self.on_event(EvolutionEvent(phase=phase, task_id=task.id, data=data))

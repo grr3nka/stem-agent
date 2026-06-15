@@ -57,6 +57,27 @@ def _print_transcript(task_id: str, transcript: list[dict]) -> None:
                 print(f"    [{s['step']}] {a['tool']} -> {first[:120]}")
 
 
+def _run_auto(agent: StemAgent, tasks, show: bool = False, repeats: int = 1) -> tuple[float, float]:
+    print("\n=== autonomous (the agent configures itself) ===")
+    blanks, evolveds = [], []
+    for task in tasks:
+        b_runs, e_runs, cfg = [], [], None
+        for _ in range(repeats):
+            blank_r, cfg, evolved_r = agent.autonomous_run(task)
+            b_runs.append(blank_r.score)
+            e_runs.append(evolved_r.score)
+        bm, em = sum(b_runs) / len(b_runs), sum(e_runs) / len(e_runs)
+        blanks.append(bm)
+        evolveds.append(em)
+        print(f"  {task.id:<26} blank {bm:>4.0%} -> evolved {em:>4.0%}   chose tools={cfg.tool_names} steps={cfg.max_steps}")
+        if show and cfg.system_prompt:
+            print(f"      strategy it wrote: {' '.join(cfg.system_prompt.split())[:160]}")
+    b_avg = sum(blanks) / len(blanks) if blanks else 0.0
+    e_avg = sum(evolveds) / len(evolveds) if evolveds else 0.0
+    print(f"  {'AVERAGE':<26} blank {b_avg:>4.0%} -> evolved {e_avg:>4.0%}")
+    return b_avg, e_avg
+
+
 def _run(agent: StemAgent, tasks, config: AgentConfig, label: str, show: bool = False, repeats: int = 1) -> float:
     print(f"\n=== {label} ===")
     means = []
@@ -87,6 +108,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--model", help="model(s), comma-separated; aliases: haiku, sonnet, opus, groq-8b, groq-70b")
     parser.add_argument("--show", action="store_true", help="print the agent's step-by-step transcript")
     parser.add_argument("--repeats", type=int, default=1, help="run each task N times and average (tames sampling variance)")
+    parser.add_argument("--auto", action="store_true", help="autonomous mode: the agent observes, then configures itself")
     args = parser.parse_args(argv)
 
     domain = CodeDomain()
@@ -108,10 +130,13 @@ def main(argv: list[str]) -> int:
                     make_client(name),
                     on_event=lambda e, m=name: events.append(replace(e, data={**e.data, "model": m})),
                 )
-                if args.compare or not args.evolved:
-                    blank = _run(agent, tasks, AgentConfig.blank(), "blank baseline", show=args.show, repeats=args.repeats)
-                if args.compare or args.evolved:
-                    evolved = _run(agent, tasks, _evolved_config(), "evolved agent (manual preview)", show=args.show, repeats=args.repeats)
+                if args.auto:
+                    blank, evolved = _run_auto(agent, tasks, show=args.show, repeats=args.repeats)
+                else:
+                    if args.compare or not args.evolved:
+                        blank = _run(agent, tasks, AgentConfig.blank(), "blank baseline", show=args.show, repeats=args.repeats)
+                    if args.compare or args.evolved:
+                        evolved = _run(agent, tasks, _evolved_config(), "evolved agent (manual preview)", show=args.show, repeats=args.repeats)
             except Exception as exc:  # e.g. a rate limit - don't sink the other models
                 print(f"\n  !! {name} stopped: {type(exc).__name__}: {str(exc)[:160]}")
                 print("  keeping partial results and moving on.")
