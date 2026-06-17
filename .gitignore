@@ -15,3 +15,6 @@ venv/
 # Agent run artifacts (event logs, sandbox temp dirs)
 runs/
 *.log
+
+# Claude Code local settings (machine-specific)
+.claude/
